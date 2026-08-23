@@ -16,6 +16,11 @@ import type {
 } from "./auth.interface";
 import { googleClient } from "../../lib/googleAuth";
 import { TokenPayload } from "google-auth-library";
+import crypto from "crypto";
+import { redisClient } from "../../lib/redis";
+import path from "path";
+import ejs from "ejs";
+import { transporter } from "../../lib/nodemailer";
 
 const registerPatient = async (payload: IRegisterPatientPayload) => {
   const { name, password } = payload;
@@ -322,10 +327,115 @@ const googleLogin = async (payload: IGoogleLoginPayload) => {
   };
 };
 
+const forgotPassword = async (email: string) => {
+  const user = await prisma.user.findUnique({
+    where: { email },
+  });
+
+  if (!user) {
+    throw new Error("User not found");
+  }
+
+  if (user.status === UserStatus.BLOCKED) {
+    throw new Error("User is blocked");
+  }
+
+  if (user.isDeleted || user.status === UserStatus.DELETED) {
+    throw new Error("User is deleted");
+  }
+
+  if (!user.emailVerified) {
+    throw new Error("Email not verified");
+  }
+
+  if (user.authProvider === AuthProvider.GOOGLE && user.googleId) {
+    throw new Error("User registered with Google. Please login with Google.");
+  }
+
+  const otp = crypto.randomInt(100000, 1000000).toString();
+
+  const key = `forgot-password-otp:${user.email}`;
+
+  const expirationSeconds = 5 * 60;
+
+  await redisClient.set(key, otp, {
+    expiration: { type: "EX", value: expirationSeconds },
+  });
+
+  const templatePath = path.join(
+    process.cwd(),
+    "src",
+    "app",
+    "templates",
+    "forgot-password.ejs",
+  );
+
+  const templateData = {
+    name: user.name,
+    otp,
+    expirationMinutes: expirationSeconds / 60,
+  };
+
+  const html = await ejs.renderFile(templatePath, templateData);
+
+  await transporter.sendMail({
+    from: config.email_from,
+    to: user.email,
+    subject: "Forgot Password OTP",
+    html,
+  });
+};
+
+const resetPassword = async (email: string, otp: string, newPassword: string) => {
+  const key = `forgot-password-otp:${email}`;
+
+  const storedOtp = await redisClient.get(key);
+
+  if (!storedOtp) {
+    throw new Error("OTP has expired or is invalid");
+  }
+
+  if (storedOtp !== otp) {
+    throw new Error("Invalid OTP");
+  }
+
+  const hashedPassword = await bcrypt.hash(newPassword, Number(config.bcrypt_salt_rounds));
+
+  await prisma.user.update({
+    where: { email },
+    data: { password: hashedPassword },
+  });
+
+  await redisClient.del(key);
+
+  const templatePath = path.join(
+    process.cwd(),
+    "src",
+    "app",
+    "templates",
+    "reset-password-success.ejs",
+  );
+
+  const templateData = {
+    name: email,
+  };
+
+  const html = await ejs.renderFile(templatePath, templateData);
+
+  await transporter.sendMail({
+    from: config.email_from,
+    to: email,
+    subject: "Password Reset Successful",
+    html,
+  });
+};
+
 export const AuthService = {
   registerPatient,
   loginUser,
   getMe,
   refreshToken,
   googleLogin,
+  forgotPassword,
+  resetPassword,
 };
