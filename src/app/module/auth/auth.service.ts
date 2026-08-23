@@ -95,6 +95,10 @@ const loginUser = async (payload: ILoginUserPayload) => {
     throw new Error("User is deleted");
   }
 
+  if (user.password === null && user.googleId !== null) {
+    throw new Error("User register with Google. Log in with google");
+  }
+
   const isPasswordMatched = await bcrypt.compare(
     password,
     user.password as string,
@@ -231,33 +235,73 @@ const googleLogin = async (payload: IGoogleLoginPayload) => {
     },
   });
 
-  let googleUser = isPatientExistsWithGoogleAuth;
-  if (!googleUser) {
-    googleUser = await prisma.user.create({
-      data: {
-        name: googleIdTokenPayload.name,
+  let user = isPatientExistsWithGoogleAuth;
+  if (!isPatientExistsWithGoogleAuth) {
+    const isPatientExistWithCredentials = await prisma.user.findUnique({
+      where: {
         email: googleIdTokenPayload.email,
         role: Role.PATIENT,
-        googleId: googleIdTokenPayload.sub,
-        authProvider: AuthProvider.GOOGLE,
-        patient: {
-          create: {
-            name: googleIdTokenPayload.name,
-            email: googleIdTokenPayload.email,
-          },
-        },
+        authProvider: AuthProvider.CREDENTIAL,
       },
     });
+    if (isPatientExistWithCredentials) {
+      if (!isPatientExistWithCredentials.emailVerified) {
+        throw new Error("Email not verified!");
+      }
+      if (isPatientExistWithCredentials.status === UserStatus.BLOCKED) {
+        throw new Error("User is blocked!");
+      }
+      if (
+        isPatientExistWithCredentials.isDeleted ||
+        isPatientExistWithCredentials.status === UserStatus.DELETED
+      ) {
+        throw new Error("User is deleted!");
+      }
+      user = await prisma.user.update({
+        where: {
+          id: isPatientExistWithCredentials.id,
+        },
+        data: {
+          googleId: googleIdTokenPayload.sub,
+        },
+      });
+    } else {
+      user = await prisma.user.create({
+        data: {
+          name: googleIdTokenPayload.name,
+          email: googleIdTokenPayload.email,
+          role: Role.PATIENT,
+          googleId: googleIdTokenPayload.sub,
+          authProvider: AuthProvider.GOOGLE,
+          emailVerified: true,
+          patient: {
+            create: {
+              name: googleIdTokenPayload.name,
+              email: googleIdTokenPayload.email,
+            },
+          },
+        },
+      });
+    }
   }
 
-  // Here you would typically check if the user exists in your database
-  // and create a new user if they don't exist
+  if (!user) {
+    throw new Error("User not found!");
+  }
+
+  if (user.status === UserStatus.BLOCKED) {
+    throw new Error("User Is Blocked");
+  }
+
+  if (user.isDeleted || user.status === UserStatus.DELETED) {
+    throw new Error("User Is Deleted");
+  }
 
   const jwtPayload = {
-    userId: googleUser.id,
-    name: googleUser.name,
-    email: googleUser.email,
-    role: googleUser.role,
+    userId: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
   };
 
   const accessToken = jwtUtils.createToken(
