@@ -12,6 +12,9 @@ router.post(
   validateRequest(UserValidation.PatientRegistrationZodSchema),
   AuthController.registerPatient,
 );
+router.post("/verify-email",
+	validateRequest(UserValidation.PatientEmailVerifyZodSchema),
+	 AuthController.verifyEmail);
 router.post(
   "/login",
   validateRequest(UserValidation.LoginZodSchema),
